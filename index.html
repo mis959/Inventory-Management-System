@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Paint IMS</title>
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="css/styles.css?v=1.0.0">
+  <!-- Excel import/export (only used when a template / import / export button is pressed) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+</head>
+<body>
+  <!-- Splash: cache se app khulne tak (aam taur par < 1 sec) -->
+  <div id="splash" class="splash"><div class="spinner"></div><p>Paint IMS</p></div>
+
+  <!-- Login -->
+  <div id="login-view" class="login hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="brand-mark">IMS</div>
+      <h1>Paint IMS</h1>
+      <p class="muted">Inventory · MRP · Production</p>
+      <label class="field"><span class="field-label">Email</span>
+        <input id="login-email" class="input" type="email" autocomplete="username" required></label>
+      <label class="field"><span class="field-label">PIN</span>
+        <input id="login-pin" class="input" type="password" inputmode="numeric" autocomplete="current-password" minlength="4" maxlength="6" required></label>
+      <div id="login-error" class="field-err"></div>
+      <button id="login-btn" class="btn btn-primary btn-block" type="submit">Login</button>
+    </form>
+  </div>
+
+  <!-- App shell -->
+  <div id="app" class="app hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand"><span class="brand-mark sm">IMS</span><span id="brand-name">Paint IMS</span></div>
+      <nav id="nav" class="nav"></nav>
+      <div class="sidebar-foot muted" id="app-version"></div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-btn" title="Menu">☰</button>
+        <h1 id="page-title">Dashboard</h1>
+        <div class="topbar-right">
+          <button id="sync-chip" class="sync-chip" title="Sync status — click to sync now"></button>
+          <div class="user-menu">
+            <button id="user-btn" class="user-btn"></button>
+            <div id="user-dropdown" class="dropdown hidden">
+              <button data-act="pin">Change PIN</button>
+              <button data-act="sync">Sync & Outbox</button>
+              <button data-act="full">Full reload data</button>
+              <button data-act="logout">Logout</button>
+            </div>
+          </div>
+        </div>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root"></div>
+
+  <script src="js/config.js?v=1.0.0"></script>
+  <script src="js/core/ui.js?v=1.0.0"></script>
+  <script src="js/core/api.js?v=1.0.0"></script>
+  <script src="js/core/store.js?v=1.0.0"></script>
+  <script src="js/core/sync.js?v=1.0.0"></script>
+  <script src="js/core/importExport.js?v=1.0.0"></script>
+  <script>
+  /* ==========================================================================
+   *  App shell: login, navigation, lazy module loading, dashboard
+   *  Module files (js/modules/*.js) sirf pehli baar menu kholne par load hoti hain.
+   * ======================================================================== */
+  (function () {
+    const IMS = window.IMS, CFG = window.IMS_CONFIG, { h, toast, modal } = IMS.ui;
+    const $ = id => document.getElementById(id);
+
+    IMS.can = (module, action) => {
+      const p = IMS.perms || [];
+      return p.indexOf('*') >= 0 || p.indexOf(module + ':' + action) >= 0;
+    };
+
+    /* ---------- navigation (later phases show as "coming soon") ---------- */
+    const NAV = [
+      { section: 'Overview', items: [{ id: 'home', label: 'Dashboard', icon: '▦' }] },
+      { section: 'Masters', perm: ['MASTERS', 'VIEW'], items: [
+        { id: 'masters/RM', label: 'Raw Materials', icon: '◆' },
+        { id: 'masters/PM', label: 'Packaging Materials', icon: '▣' },
+        { id: 'masters/BULK', label: 'Bulk (Semi-finished)', icon: '◉' },
+        { id: 'masters/FG', label: 'Finished Goods', icon: '■' },
+        { id: 'masters/SUPPLIER', label: 'Suppliers', icon: '⚑' },
+        { id: 'masters/WAREHOUSE', label: 'Warehouses', icon: '⌂' },
+        { id: 'masters/CATEGORY', label: 'Categories', icon: '≡' },
+        { id: 'masters/UOM', label: 'Units (UOM)', icon: '⚖' },
+        { id: 'masters/UOMCONV', label: 'UOM Conversions', icon: '⇄' },
+        { id: 'masters/SALESDEMAND', label: 'Sales Demand', icon: '↗' }
+      ] },
+      { section: 'Coming next', items: [
+        { id: 'soon/2', label: 'Stock & Ledger', icon: '▤', phase: 2 },
+        { id: 'soon/3', label: 'Purchase & Inward', icon: '⇣', phase: 3 },
+        { id: 'soon/4', label: 'BOM & Production', icon: '⚙', phase: 4 },
+        { id: 'soon/5', label: 'Audit & Alerts', icon: '✓', phase: 5 },
+        { id: 'soon/6', label: 'Reports', icon: '▥', phase: 6 }
+      ] },
+      { section: 'System', items: [
+        { id: 'system/users', label: 'Users', icon: '👤', perm: ['SYSTEM', 'VIEW'] },
+        { id: 'system/roles', label: 'Roles & Permissions', icon: '🔑', perm: ['SYSTEM', 'VIEW'] },
+        { id: 'system/settings', label: 'Settings', icon: '⚙', perm: ['SYSTEM', 'VIEW'] },
+        { id: 'system/sync', label: 'Sync & Outbox', icon: '⟳' }
+      ] }
+    ];
+
+    function buildNav() {
+      const nav = $('nav');
+      nav.innerHTML = '';
+      NAV.forEach(sec => {
+        if (sec.perm && !IMS.can(sec.perm[0], sec.perm[1])) return;
+        const items = sec.items.filter(i => !i.perm || IMS.can(i.perm[0], i.perm[1]));
+        if (!items.length) return;
+        nav.appendChild(h('div', { class: 'nav-section' }, sec.section));
+        items.forEach(i => nav.appendChild(h('a', { href: '#/' + i.id, class: 'nav-item' + (i.phase ? ' nav-soon' : ''), 'data-id': i.id },
+          h('span', { class: 'nav-icon' }, i.icon), h('span', null, i.label), i.phase ? h('small', null, 'P' + i.phase) : null)));
+      });
+    }
+
+    /* ---------- lazy module loader ---------- */
+    IMS.modules = IMS.modules || {};
+    const loading = {};
+    function loadModule(name) {
+      if (IMS.modules[name]) return Promise.resolve(IMS.modules[name]);
+      if (loading[name]) return loading[name];
+      loading[name] = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'js/modules/' + name + '.js?v=' + CFG.VERSION;
+        s.onload = () => IMS.modules[name] ? resolve(IMS.modules[name]) : reject(new Error('Module ' + name + ' load nahi hua'));
+        s.onerror = () => { delete loading[name]; reject(new Error('Module file nahi mili: ' + name)); };
+        document.head.appendChild(s);
+      });
+      return loading[name];
+    }
+
+    /* ---------- router ---------- */
+    let cleanups = [];
+    IMS.onLeave = fn => cleanups.push(fn);
+    async function route() {
+      if (!IMS.user) return;
+      cleanups.forEach(f => { try { f(); } catch (e) { /* ignore */ } });
+      cleanups = [];
+      const path = (location.hash || '#/home').slice(2) || 'home';
+      const [mod, sub] = path.split('/');
+      document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.id === path));
+      document.body.classList.remove('nav-open');
+      const view = $('view');
+      view.innerHTML = '';
+      if (mod === 'home') { $('page-title').textContent = 'Dashboard'; return renderHome(view); }
+      if (mod === 'soon') { $('page-title').textContent = 'Coming soon'; return renderSoon(view, sub); }
+      try {
+        const m = await loadModule(mod);
+        if ((location.hash || '#/home').slice(2) !== path) return;     // user aage badh gaya
+        m.render(view, sub);
+      } catch (e) {
+        view.appendChild(h('div', { class: 'card' }, h('h3', null, 'Screen load nahi hui'), h('p', { class: 'muted' }, e.message)));
+      }
+    }
+    IMS.setTitle = t => { $('page-title').textContent = t; document.title = t + ' · Paint IMS'; };
+
+    /* ---------- dashboard (Phase 1: master counts from local cache) ---------- */
+    function renderHome(view) {
+      const S = IMS.store;
+      const cnt = n => S.table(n).filter(r => r.Status === 'Active').length;
+      const cards = [
+        ['Raw Materials', cnt('RM_Master'), 'masters/RM'], ['Packaging Materials', cnt('PM_Master'), 'masters/PM'],
+        ['Bulk Items', cnt('Bulk_Master'), 'masters/BULK'], ['Finished Goods (SKU)', cnt('FG_Master'), 'masters/FG'],
+        ['Suppliers', cnt('Suppliers'), 'masters/SUPPLIER'], ['Warehouses', cnt('Warehouses'), 'masters/WAREHOUSE'],
+        ['Open Sales Demand', S.table('SalesDemand').filter(r => r.Status === 'Open' || r.Status === 'Partially Dispatched').length, 'masters/SALESDEMAND']
+      ];
+      const fgNoBulk = S.table('FG_Master').filter(r => r.Status === 'Active' && !r.BulkCode).length;
+      const st = IMS.sync.state;
+      view.appendChild(IMS.ui.pageHeader('Dashboard', 'Namaste ' + (IMS.user.Name || '') + ' · ' + (IMS.user.RoleName || '')));
+      view.appendChild(h('div', { class: 'kpi-grid' }, cards.map(c => h('a', { class: 'kpi', href: '#/' + c[2] },
+        h('div', { class: 'kpi-label' }, c[0]), h('div', { class: 'kpi-value' }, IMS.ui.fmtNum(c[1]))))));
+      const notes = [];
+      if (fgNoBulk) notes.push(h('li', null, fgNoBulk + ' Finished Goods ka Bulk link nahi hai — production planning (Phase 4) se pehle bhar dijiye.'));
+      if (st.errors) notes.push(h('li', null, st.errors + ' save fail hue hain — ', h('a', { href: '#/system/sync' }, 'Sync & Outbox'), ' mein dekhiye.'));
+      view.appendChild(h('div', { class: 'card' }, h('h3', null, 'Dhyan dene wali baatein'),
+        notes.length ? h('ul', null, notes) : h('p', { class: 'muted' }, 'Sab theek hai.')));
+      view.appendChild(h('div', { class: 'card' }, h('h3', null, 'Roadmap'),
+        h('p', { class: 'muted' }, 'Phase 1 live: masters, users, permissions, import/export, offline-safe sync. Agle phases: stock engine → purchase & QC → BOM & production → audit & alerts → reports.')));
+      const off = IMS.bus.on('data', () => { if (view.isConnected) { view.innerHTML = ''; renderHome(view); } });
+      IMS.onLeave(off);
+    }
+    function renderSoon(view, phase) {
+      view.appendChild(h('div', { class: 'card center' }, h('h3', null, 'Phase ' + phase + ' mein aayega'),
+        h('p', { class: 'muted' }, 'Ye module agle phase mein banega. Pehle Phase 1 (masters) test kar lijiye.')));
+    }
+
+    /* ---------- sync chip ---------- */
+    function renderSync(s) {
+      const chip = $('sync-chip');
+      chip.className = 'sync-chip';
+      if (!s.online) { chip.textContent = '● Offline' + (s.pending ? ' · ' + s.pending + ' queued' : ''); chip.classList.add('off'); }
+      else if (s.errors) { chip.textContent = '● ' + s.errors + ' failed'; chip.classList.add('err'); }
+      else if (s.pending || s.processing) { chip.textContent = '● Saving ' + (s.pending || '') + '…'; chip.classList.add('busy'); }
+      else if (s.pulling) { chip.textContent = '● Syncing…'; chip.classList.add('busy'); }
+      else chip.textContent = '● Synced ' + IMS.ui.fmtTime(s.lastSync);
+    }
+    IMS.bus.on('sync-status', renderSync);
+    $('sync-chip').addEventListener('click', () => { IMS.sync.process(); IMS.sync.pull(); });
+
+    /* ---------- user menu ---------- */
+    $('user-btn').addEventListener('click', e => { e.stopPropagation(); $('user-dropdown').classList.toggle('hidden'); });
+    document.addEventListener('click', () => $('user-dropdown').classList.add('hidden'));
+    $('user-dropdown').addEventListener('click', async e => {
+      const act = e.target.dataset.act;
+      if (act === 'pin') changePinDialog(false);
+      if (act === 'sync') location.hash = '#/system/sync';
+      if (act === 'full') { toast('Poora data dobara la rahe hain…'); try { await IMS.sync.bootstrap(); toast('Data refresh ho gaya', 'success'); } catch (err) { toast(err.message, 'error'); } }
+      if (act === 'logout') logout();
+    });
+    $('menu-toggle').addEventListener('click', () => document.body.classList.toggle('nav-open'));
+
+    function changePinDialog(forced) {
+      const oldPin = h('input', { class: 'input', type: 'password', inputmode: 'numeric', maxlength: 6 });
+      const newPin = h('input', { class: 'input', type: 'password', inputmode: 'numeric', maxlength: 6 });
+      const again = h('input', { class: 'input', type: 'password', inputmode: 'numeric', maxlength: 6 });
+      const err = h('div', { class: 'field-err' });
+      modal({
+        title: forced ? 'Pehle apna PIN badliye' : 'Change PIN', sticky: forced,
+        body: h('div', { class: 'form-grid one' },
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Current PIN'), oldPin),
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'New PIN (4–6 digit)'), newPin),
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'New PIN again'), again), err),
+        actions: [].concat(forced ? [] : [{ label: 'Cancel', onClick: c => c() }], [{ label: 'Save PIN', primary: true, onClick: async c => {
+          if (!/^\d{4,6}$/.test(newPin.value)) { err.textContent = 'PIN 4–6 digit ka ho'; return; }
+          if (newPin.value !== again.value) { err.textContent = 'Dono naye PIN same nahi hain'; return; }
+          err.textContent = 'Saving…';
+          try {
+            const r = await IMS.api.call('account.changePin', { oldPin: oldPin.value, newPin: newPin.value }, { retry: false });
+            if (!r.ok) { err.textContent = r.error; return; }
+            IMS.user.MustChangePin = 'N'; await IMS.store.setMeta('user', IMS.user);
+            c(); toast('PIN badal gaya', 'success');
+          } catch (e2) { err.textContent = e2.message; }
+        } }])
+      });
+    }
+
+    /* ---------- login / logout / boot ---------- */
+    function showApp() {
+      $('splash').classList.add('hidden');
+      $('login-view').classList.add('hidden');
+      $('app').classList.remove('hidden');
+      $('user-btn').textContent = (IMS.user.Name || IMS.user.Email) + ' ▾';
+      const cfgName = (IMS.store.table('Config').find(c => c.Key === 'COMPANY_NAME') || {}).Value;
+      $('brand-name').textContent = cfgName || 'Paint IMS';
+      $('app-version').textContent = 'v' + CFG.VERSION;
+      buildNav();
+      IMS.sync.start();
+      route();
+      if (IMS.user.MustChangePin === 'Y') changePinDialog(true);
+    }
+    function showLogin(msg) {
+      $('splash').classList.add('hidden');
+      $('app').classList.add('hidden');
+      $('login-view').classList.remove('hidden');
+      $('login-error').textContent = msg || '';
+      $('login-email').value = localStorage.getItem('ims_last_email') || '';
+      setTimeout(() => ($('login-email').value ? $('login-pin') : $('login-email')).focus(), 50);
+    }
+
+    $('login-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const btnEl = $('login-btn');
+      btnEl.disabled = true; btnEl.textContent = 'Logging in…'; $('login-error').textContent = '';
+      try {
+        const r = await IMS.api.call('login', { email: $('login-email').value, pin: $('login-pin').value }, { retry: false });
+        if (!r.ok) { $('login-error').textContent = r.error; return; }
+        await IMS.store.clearAll();
+        IMS.api.setToken(r.data.token);
+        localStorage.setItem('ims_last_email', $('login-email').value.trim());
+        btnEl.textContent = 'Data load ho raha hai…';
+        await IMS.sync.bootstrap();
+        IMS.user.MustChangePin = r.data.mustChangePin ? 'Y' : 'N';
+        $('login-pin').value = '';
+        showApp();
+      } catch (err) {
+        $('login-error').textContent = err.message;
+      } finally { btnEl.disabled = false; btnEl.textContent = 'Login'; }
+    });
+
+    async function logout() {
+      const pending = (await IMS.store.outbox.all()).filter(i => i.status !== 'done').length;
+      if (pending && !(await IMS.ui.confirm(pending + ' save abhi server tak nahi pahunche. Logout karne par ye kho jayenge. Phir bhi logout?', 'Logout'))) return;
+      IMS.sync.stop();
+      IMS.api.setToken('');
+      await IMS.store.clearAll();
+      IMS.user = null; IMS.perms = []; IMS.defs = {};
+      location.hash = '';
+      showLogin();
+    }
+    IMS.bus.on('auth-lost', msg => { IMS.sync.stop(); IMS.user = null; showLogin(msg || 'Dobara login karein'); });
+
+    window.addEventListener('hashchange', route);
+    IMS.bus.on('data', d => { if (d && d.full && IMS.user) { buildNav(); document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', '#/' + a.dataset.id === (location.hash || '#/home'))); } });
+
+    /* Boot: token + cache hai to turant app kholo (server ka wait nahi), phir background mein sync */
+    (async function boot() {
+      await IMS.store.init();
+      const user = IMS.store.meta('user');
+      if (IMS.api.token() && user && IMS.store.meta('defs')) {
+        IMS.user = user; IMS.perms = IMS.store.meta('perms') || []; IMS.defs = IMS.store.meta('defs') || {};
+        showApp();
+        // 6 ghante se purana full data ho to background mein poora refresh (permissions bhi), warna sirf changes
+        const stale = Date.now() - (IMS.store.meta('lastBoot') || 0) > 6 * 3600 * 1000;
+        if (stale) IMS.sync.bootstrap().catch(() => IMS.sync.pull()); else IMS.sync.pull();
+      } else {
+        showLogin();
+      }
+    })();
+  })();
+  </script>
+</body>
+</html>
